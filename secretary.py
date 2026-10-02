@@ -1,4 +1,5 @@
 import os
+import re
 import time
 import imaplib
 import smtplib
@@ -12,10 +13,16 @@ import zoneinfo
 import json
 import google.genai as genai
 
+# Optional file locking fallback
+try:
+    from filelock import FileLock
+    HAS_FILELOCK = True
+except ImportError:
+    HAS_FILELOCK = False
+
 # --- Configuration & Envs ---
 TZ_NAME = os.environ.get("TZ", "America/Toronto")
 LOCAL_TZ = zoneinfo.ZoneInfo(TZ_NAME)
-
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
 GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 EMAIL_USER = os.environ.get("EMAIL_USER")
@@ -27,32 +34,41 @@ OBSIDIAN_TASKS_PATH = os.environ.get("OBSIDIAN_TASKS_PATH", "/obsidian/Tasks.md"
 
 client = genai.Client(api_key=GEMINI_API_KEY)
 
+# Keywords triggering Stream 2 (Task Review)
+REVIEW_KEYWORDS = ["task list", "my tasks", "status check", "show tasks", "get tasks", "pending tasks"]
+
 
 def calculate_business_slot(target_dt: datetime) -> datetime:
-    """Adjusts date to ensure it lands on a weekday during business hours (9 AM - 5 PM)."""
-    # Ensure target_dt is localized
+    """
+    Adjusts date to ensure it lands on a weekday during business hours (9 AM - 5 PM).
+    All weekend requests shift to Monday morning at 9:00 AM.
+    """
     if target_dt.tzinfo is None:
         target_dt = target_dt.replace(tzinfo=LOCAL_TZ)
 
-    # If weekend, push to Monday
-    if target_dt.weekday() == 5:  # Saturday
-        target_dt += timedelta(days=2)
-    elif target_dt.weekday() == 6:  # Sunday
-        target_dt += timedelta(days=1)
-
-    # Set default time to 9:00 AM if outside 9 AM - 5 PM
-    if target_dt.hour < 9 or target_dt.hour >= 17:
+    # Shift Saturday -> Monday 9 AM
+    if target_dt.weekday() == 5:
+        target_dt = datetime.combine((target_dt + timedelta(days=2)).date(), dtime(9, 0), tzinfo=LOCAL_TZ)
+    # Shift Sunday -> Monday 9 AM
+    elif target_dt.weekday() == 6:
+        target_dt = datetime.combine((target_dt + timedelta(days=1)).date(), dtime(9, 0), tzinfo=LOCAL_TZ)
+    # Handle weekday after-hours
+    elif target_dt.hour < 9 or target_dt.hour >= 17:
+        if target_dt.hour >= 17:
+            # Pushed to next day at 9 AM (recursive call handles Friday -> Monday push)
+            next_day = target_dt + timedelta(days=1)
+            return calculate_business_slot(datetime.combine(next_day.date(), dtime(9, 0), tzinfo=LOCAL_TZ))
         target_dt = datetime.combine(target_dt.date(), dtime(9, 0), tzinfo=LOCAL_TZ)
 
     return target_dt
 
 
 def create_ics_content(summary: str, start_dt: datetime, duration_minutes: int = 30) -> str:
-    """Generates standard iCalendar (.ics) content string using local TZID."""
+    """Generates standard iCalendar (.ics) string including required ORGANIZER field."""
     if start_dt.tzinfo is None:
         start_dt = start_dt.replace(tzinfo=LOCAL_TZ)
-    end_dt = start_dt + timedelta(minutes=duration_minutes)
 
+    end_dt = start_dt + timedelta(minutes=duration_minutes)
     fmt = "%Y%m%dT%H%M%S"
     dtstamp = datetime.now(LOCAL_TZ).strftime("%Y%m%dT%H%M%SZ")
 
@@ -63,6 +79,7 @@ METHOD:REQUEST
 BEGIN:VEVENT
 UID:ai-sec-{int(time.time())}@secretary.local
 DTSTAMP:{dtstamp}
+ORGANIZER;CN=AI Secretary:mailto:{EMAIL_USER}
 DTSTART;TZID={TZ_NAME}:{start_dt.strftime(fmt)}
 DTEND;TZID={TZ_NAME}:{end_dt.strftime(fmt)}
 SUMMARY:{summary}
@@ -73,24 +90,58 @@ END:VCALENDAR"""
     return ics
 
 
-def append_to_obsidian(task_text: str, due_date: str):
-    """Appends task in Markdown format to Obsidian vault."""
-    markdown_entry = f"- [ ] {task_text} 📅 {due_date}\n"
+def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt: str):
+    """Appends task entry with file-lock safety to prevent write conflicts."""
+    markdown_entry = f"- [ ] {task_text} 📅 {scheduled_dt} ⏱️ Requested: {original_requested_dt}\n"
     os.makedirs(os.path.dirname(OBSIDIAN_TASKS_PATH), exist_ok=True)
-    with open(OBSIDIAN_TASKS_PATH, "a") as f:
-        f.write(markdown_entry)
+
+    if HAS_FILELOCK:
+        lock_path = OBSIDIAN_TASKS_PATH + ".lock"
+        with FileLock(lock_path, timeout=10):
+            with open(OBSIDIAN_TASKS_PATH, "a") as f:
+                f.write(markdown_entry)
+    else:
+        # Retry write loop fallback
+        for _ in range(5):
+            try:
+                with open(OBSIDIAN_TASKS_PATH, "a") as f:
+                    f.write(markdown_entry)
+                break
+            except IOError:
+                time.sleep(0.5)
 
 
-def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
-    """Sends email reply with attached .ics invite."""
+def get_obsidian_tasks() -> str:
+    """Reads and returns all active/completed tasks logged in Obsidian."""
+    if not os.path.exists(OBSIDIAN_TASKS_PATH):
+        return "No tasks recorded yet."
+    with open(OBSIDIAN_TASKS_PATH, "r") as f:
+        content = f.read().strip()
+    return content if content else "Task list is currently empty."
+
+
+def send_plain_reply(to_email: str, subject: str, body: str):
+    """Sends plain text email response."""
     msg = MIMEMultipart()
     msg['From'] = EMAIL_USER
     msg['To'] = to_email
     msg['Subject'] = f"Re: {subject}" if not subject.lower().startswith("re:") else subject
-
     msg.attach(MIMEText(body, 'plain'))
 
-    # Attach ICS File
+    with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
+        server.starttls()
+        server.login(EMAIL_USER, EMAIL_PASS)
+        server.send_message(msg)
+
+
+def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
+    """Sends email response with attached .ics invite."""
+    msg = MIMEMultipart()
+    msg['From'] = EMAIL_USER
+    msg['To'] = to_email
+    msg['Subject'] = f"Re: {subject}" if not subject.lower().startswith("re:") else subject
+    msg.attach(MIMEText(body, 'plain'))
+
     part = MIMEBase('text', 'calendar', method='REQUEST', name='invite.ics')
     part.set_payload(ics_data.encode('utf-8'))
     encoders.encode_base64(part)
@@ -104,109 +155,142 @@ def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
 
 
 def process_inbox():
+    mail = None
     try:
         mail = imaplib.IMAP4_SSL(IMAP_SERVER)
         mail.login(EMAIL_USER, EMAIL_PASS)
         mail.select("inbox")
 
         status, messages = mail.search(None, 'UNSEEN')
-        
-        # Check if UNSEEN email search returned valid messages
+
         if status == 'OK' and messages[0]:
             for e_id in messages[0].split():
-                # Mark email as read immediately so it won't re-trigger continuously on errors
-                mail.store(e_id, '+FLAGS', '\\Seen')
+                try:
+                    _, msg_data = mail.fetch(e_id, '(RFC822)')
+                    for response_part in msg_data:
+                        if isinstance(response_part, tuple):
+                            msg = email.message_from_bytes(response_part[1])
+                            sender = msg.get("From")
+                            subject = msg.get("Subject") or "No Subject"
 
-                _, msg_data = mail.fetch(e_id, '(RFC822)')
-                for response_part in msg_data:
-                    if isinstance(response_part, tuple):
-                        msg = email.message_from_bytes(response_part[1])
-                        sender = msg.get("From")
-                        subject = msg.get("Subject") or "No Subject"
+                            # Extract Plaintext Body
+                            body = ""
+                            if msg.is_multipart():
+                                for part in msg.walk():
+                                    if part.get_content_type() == "text/plain":
+                                        body = part.get_payload(decode=True).decode(errors='ignore')
+                                        break
+                            else:
+                                body = msg.get_payload(decode=True).decode(errors='ignore')
 
-                        # Read Plaintext Body
-                        body = ""
-                        if msg.is_multipart():
-                            for part in msg.walk():
-                                if part.get_content_type() == "text/plain":
-                                    body = part.get_payload(decode=True).decode(errors='ignore')
-                                    break
-                        else:
-                            body = msg.get_payload(decode=True).decode(errors='ignore')
+                            # STREAM 2: Review/Query Existing Tasks
+                            is_review_request = (
+                                any(kw in subject.lower() for kw in REVIEW_KEYWORDS) or 
+                                any(kw in body.lower() for kw in REVIEW_KEYWORDS)
+                            )
 
-                        print(f"📩 Processing request from: {sender}")
-
-                        # Ask Gemini to extract details structured as JSON
-                        now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
-                        prompt = f"""
-                        Extract the task action and relative requested time from this email.
-                        Current local date/time: {now_str} ({TZ_NAME})
-                        Email content: "{body}"
-
-                        Assume all relative times (e.g. "tomorrow at 3pm") are in local timezone: {TZ_NAME}.
-
-                        Respond strictly in JSON format:
-                        {{
-                            "task": "<description of task>",
-                            "target_iso_date": "<ISO 8601 string of requested time, e.g. YYYY-MM-DDTHH:MM:SS>"
-                        }}
-                        """
-
-                        # Gemini call with exponential backoff / retry logic
-                        response = None
-                        max_retries = 3
-                        for attempt in range(max_retries):
-                            try:
-                                response = client.models.generate_content(
-                                    model=GEMINI_MODEL,
-                                    contents=prompt,
-                                    config={"response_mime_type": "application/json"}
+                            if is_review_request:
+                                print(f"🔍 Processing Task Review Request from: {sender}")
+                                current_tasks = get_obsidian_tasks()
+                                reply_body = (
+                                    f"Hello!\n\n"
+                                    f"Here is your current task log from Obsidian:\n\n"
+                                    f"{current_tasks}\n\n"
+                                    f"---\nAI Secretary"
                                 )
-                                break
-                            except Exception as api_err:
-                                if "429" in str(api_err) or "RESOURCE_EXHAUSTED" in str(api_err):
-                                    print(f"⚠️ Quota rate-limit hit. Waiting 50s before retry (Attempt {attempt+1}/{max_retries})...")
-                                    time.sleep(50)
-                                else:
-                                    raise api_err
+                                send_plain_reply(sender, subject, reply_body)
+                                
+                                # Mark as read AFTER send succeeds
+                                mail.store(e_id, '+FLAGS', '\\Seen')
+                                print(f"✅ Sent task list to: {sender}")
+                                continue
 
-                        if not response:
-                            print("❌ Failed to parse email via Gemini after retries. Skipping task.")
-                            continue
+                            # STREAM 1: Task Creation
+                            print(f"📩 Processing New Task Request from: {sender}")
+                            now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+                            prompt = f"""
+Extract the task action and relative requested time from this email.
+Current local date/time: {now_str} ({TZ_NAME})
+Email content: "{body}"
 
-                        # Clean response text in case Gemini wraps JSON in markdown blocks
-                        raw_json = response.text.strip().removeprefix("```json").removesuffix("```").strip()
-                        data = json.loads(raw_json)
+Assume all relative times (e.g. "tomorrow at 3pm") are in local timezone: {TZ_NAME}.
+Respond strictly in JSON format:
+{{
+  "task": "<description of task>",
+  "target_iso_date": "<ISO 8601 string without offset, e.g. YYYY-MM-DDTHH:MM:SS>"
+}}
+"""
 
-                        # Parse ISO date safely
-                        iso_str = data["target_iso_date"].replace("Z", "")
-                        raw_dt = datetime.fromisoformat(iso_str)
-                        if raw_dt.tzinfo is None:
-                            raw_dt = raw_dt.replace(tzinfo=LOCAL_TZ)
+                            # Gemini API execution with backoff retries
+                            response = None
+                            max_retries = 3
+                            for attempt in range(max_retries):
+                                try:
+                                    response = client.models.generate_content(
+                                        model=GEMINI_MODEL,
+                                        contents=prompt,
+                                        config={"response_mime_type": "application/json"}
+                                    )
+                                    break
+                                except Exception as api_err:
+                                    if "429" in str(api_err) or "RESOURCE_EXHAUSTED" in str(api_err):
+                                        print(f"⚠️ Quota rate-limit hit. Waiting 50s before retry ({attempt+1}/{max_retries})...")
+                                        time.sleep(50)
+                                    else:
+                                        raise api_err
 
-                        # Enforce Business Days/Hours
-                        scheduled_dt = calculate_business_slot(raw_dt)
-                        date_str = scheduled_dt.strftime("%Y-%m-%d %H:%M")
+                            if not response:
+                                print(f"❌ Gemini failed to respond for message {e_id}. Leaving unread for next loop.")
+                                continue
 
-                        # 1. Update Obsidian
-                        append_to_obsidian(data["task"], date_str)
+                            # Regex JSON Extraction
+                            json_match = re.search(r'\{.*\}', response.text, re.DOTALL)
+                            if not json_match:
+                                print(f"❌ Failed to extract valid JSON payload from Gemini response for {e_id}.")
+                                continue
 
-                        # 2. Generate ICS & Email Reply
-                        ics_content = create_ics_content(data["task"], scheduled_dt)
-                        reply_body = (
-                            f"Hello!\n\n"
-                            f"I have logged your task in Obsidian:\n"
-                            f"- Task: {data['task']}\n"
-                            f"- Scheduled: {date_str} ({TZ_NAME})\n\n"
-                            f"Attached is your calendar invite."
-                        )
+                            data = json.loads(json_match.group(0))
 
-                        send_reply_with_ics(sender, subject, reply_body, ics_content)
-                        print(f"✅ Successfully processed task: {data['task']}")
+                            # Datetime parsing
+                            iso_str = data["target_iso_date"].replace("Z", "")
+                            raw_dt = datetime.fromisoformat(iso_str)
+                            if raw_dt.tzinfo is None:
+                                raw_dt = raw_dt.replace(tzinfo=LOCAL_TZ)
 
-        mail.logout()
-    except Exception as e:
-        print(f"❌ Error during loop execution: {e}")
+                            scheduled_dt = calculate_business_slot(raw_dt)
+                            req_str = raw_dt.strftime("%Y-%m-%d %H:%M")
+                            sched_str = scheduled_dt.strftime("%Y-%m-%d %H:%M")
+
+                            # Log to Obsidian
+                            append_to_obsidian(data["task"], req_str, sched_str)
+
+                            # Send Reply with Calendar Invite
+                            ics_content = create_ics_content(data["task"], scheduled_dt)
+                            reply_body = (
+                                f"Hello!\n\n"
+                                f"Logged in task list:\n"
+                                f"- Task: {data['task']}\n"
+                                f"- Requested Time: {req_str} ({TZ_NAME})\n"
+                                f"- Scheduled Slot: {sched_str} ({TZ_NAME})\n\n"
+                                f"Attached is your calendar invite."
+                            )
+                            send_reply_with_ics(sender, subject, reply_body, ics_content)
+
+                            # Mark email read ONLY after full pipeline completes successfully
+                            mail.store(e_id, '+FLAGS', '\\Seen')
+                            print(f"✅ Successfully processed task: {data['task']}")
+
+                except Exception as msg_err:
+                    print(f"❌ Error processing message ID {e_id}: {msg_err}")
+
+    except Exception as loop_err:
+        print(f"❌ Error during IMAP loop execution: {loop_err}")
+    finally:
+        if mail:
+            try:
+                mail.logout()
+            except Exception:
+                pass
 
 
 # --- Main Daemon Loop ---
