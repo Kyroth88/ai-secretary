@@ -37,6 +37,8 @@ client = genai.Client(api_key=GEMINI_API_KEY)
 # Keywords triggering Stream 2 (Task Review)
 REVIEW_KEYWORDS = ["task list", "my tasks", "status check", "show tasks", "get tasks", "pending tasks"]
 
+# Keywords triggering Stream 3 (Help / Capabilities Guide)
+HELP_KEYWORDS = ["help", "what can you do", "commands", "options", "secretary info"]
 
 def calculate_business_slot(target_dt: datetime) -> datetime:
     """
@@ -45,7 +47,7 @@ def calculate_business_slot(target_dt: datetime) -> datetime:
     """
     if target_dt.tzinfo is None:
         target_dt = target_dt.replace(tzinfo=LOCAL_TZ)
-
+    
     # Shift Saturday -> Monday 9 AM
     if target_dt.weekday() == 5:
         target_dt = datetime.combine((target_dt + timedelta(days=2)).date(), dtime(9, 0), tzinfo=LOCAL_TZ)
@@ -58,20 +60,18 @@ def calculate_business_slot(target_dt: datetime) -> datetime:
             # Pushed to next day at 9 AM (recursive call handles Friday -> Monday push)
             next_day = target_dt + timedelta(days=1)
             return calculate_business_slot(datetime.combine(next_day.date(), dtime(9, 0), tzinfo=LOCAL_TZ))
-        target_dt = datetime.combine(target_dt.date(), dtime(9, 0), tzinfo=LOCAL_TZ)
-
+            
+    target_dt = datetime.combine(target_dt.date(), dtime(9, 0), tzinfo=LOCAL_TZ)
     return target_dt
-
 
 def create_ics_content(summary: str, start_dt: datetime, duration_minutes: int = 30) -> str:
     """Generates standard iCalendar (.ics) string including required ORGANIZER field."""
     if start_dt.tzinfo is None:
         start_dt = start_dt.replace(tzinfo=LOCAL_TZ)
-
     end_dt = start_dt + timedelta(minutes=duration_minutes)
     fmt = "%Y%m%dT%H%M%S"
     dtstamp = datetime.now(LOCAL_TZ).strftime("%Y%m%dT%H%M%SZ")
-
+    
     ics = f"""BEGIN:VCALENDAR
 VERSION:2.0
 PRODID:-//AI Secretary//EN
@@ -89,12 +89,11 @@ END:VEVENT
 END:VCALENDAR"""
     return ics
 
-
 def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt: str):
     """Appends task entry with file-lock safety to prevent write conflicts."""
     markdown_entry = f"- [ ] {task_text} 📅 {scheduled_dt} ⏱️ Requested: {original_requested_dt}\n"
     os.makedirs(os.path.dirname(OBSIDIAN_TASKS_PATH), exist_ok=True)
-
+    
     if HAS_FILELOCK:
         lock_path = OBSIDIAN_TASKS_PATH + ".lock"
         with FileLock(lock_path, timeout=10):
@@ -110,7 +109,6 @@ def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt:
             except IOError:
                 time.sleep(0.5)
 
-
 def get_obsidian_tasks() -> str:
     """Reads and returns all active/completed tasks logged in Obsidian."""
     if not os.path.exists(OBSIDIAN_TASKS_PATH):
@@ -119,7 +117,6 @@ def get_obsidian_tasks() -> str:
         content = f.read().strip()
     return content if content else "Task list is currently empty."
 
-
 def send_plain_reply(to_email: str, subject: str, body: str):
     """Sends plain text email response."""
     msg = MIMEMultipart()
@@ -127,12 +124,11 @@ def send_plain_reply(to_email: str, subject: str, body: str):
     msg['To'] = to_email
     msg['Subject'] = f"Re: {subject}" if not subject.lower().startswith("re:") else subject
     msg.attach(MIMEText(body, 'plain'))
-
+    
     with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
         server.starttls()
         server.login(EMAIL_USER, EMAIL_PASS)
         server.send_message(msg)
-
 
 def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
     """Sends email response with attached .ics invite."""
@@ -141,18 +137,17 @@ def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
     msg['To'] = to_email
     msg['Subject'] = f"Re: {subject}" if not subject.lower().startswith("re:") else subject
     msg.attach(MIMEText(body, 'plain'))
-
+    
     part = MIMEBase('text', 'calendar', method='REQUEST', name='invite.ics')
     part.set_payload(ics_data.encode('utf-8'))
     encoders.encode_base64(part)
     part.add_header('Content-Disposition', 'attachment; filename="invite.ics"')
     msg.attach(part)
-
+    
     with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
         server.starttls()
         server.login(EMAIL_USER, EMAIL_PASS)
         server.send_message(msg)
-
 
 def process_inbox():
     mail = None
@@ -160,9 +155,8 @@ def process_inbox():
         mail = imaplib.IMAP4_SSL(IMAP_SERVER)
         mail.login(EMAIL_USER, EMAIL_PASS)
         mail.select("inbox")
-
+        
         status, messages = mail.search(None, 'UNSEEN')
-
         if status == 'OK' and messages[0]:
             for e_id in messages[0].split():
                 try:
@@ -172,7 +166,7 @@ def process_inbox():
                             msg = email.message_from_bytes(response_part[1])
                             sender = msg.get("From")
                             subject = msg.get("Subject") or "No Subject"
-
+                            
                             # Extract Plaintext Body
                             body = ""
                             if msg.is_multipart():
@@ -182,6 +176,32 @@ def process_inbox():
                                         break
                             else:
                                 body = msg.get_payload(decode=True).decode(errors='ignore')
+
+                            # STREAM 3: Help / Capabilities
+                            is_help_request = (
+                                any(kw in subject.lower() for kw in HELP_KEYWORDS) or 
+                                any(kw in body.lower() for kw in HELP_KEYWORDS)
+                            )
+
+                            if is_help_request:
+                                print(f"ℹ️ Processing Help Request from: {sender}")
+                                help_body = (
+                                    "Hello!\n\n"
+                                    "I am your AI Secretary. Here is what I can do for you:\n\n"
+                                    "1. **Task Logging & Scheduling (Stream 1)**:\n"
+                                    "   - Send an email with a task and a relative time (e.g., 'Remind me to review the CCDC 2 contract tomorrow at 2 PM').\n"
+                                    "   - I will extract the task, adjust it to a valid weekday business slot (Mon–Fri, 9 AM–5 PM), log it to your Obsidian `Tasks.md` file, and email you back with an attached `.ics` calendar invite.\n\n"
+                                    "2. **Task Review (Stream 2)**:\n"
+                                    "   - Send an email with subjects or keywords like `task list`, `my tasks`, or `pending tasks`.\n"
+                                    "   - I will reply with your current active and completed tasks directly from Obsidian.\n\n"
+                                    "3. **Help & Capabilities (Stream 3)**:\n"
+                                    "   - Send an email with `help` or `what can you do` to receive this overview.\n\n"
+                                    "---\nAI Secretary"
+                                )
+                                send_plain_reply(sender, subject, help_body)
+                                mail.store(e_id, '+FLAGS', '\\Seen')
+                                print(f"✅ Sent help guide to: {sender}")
+                                continue
 
                             # STREAM 2: Review/Query Existing Tasks
                             is_review_request = (
@@ -199,8 +219,6 @@ def process_inbox():
                                     f"---\nAI Secretary"
                                 )
                                 send_plain_reply(sender, subject, reply_body)
-                                
-                                # Mark as read AFTER send succeeds
                                 mail.store(e_id, '+FLAGS', '\\Seen')
                                 print(f"✅ Sent task list to: {sender}")
                                 continue
@@ -208,6 +226,7 @@ def process_inbox():
                             # STREAM 1: Task Creation
                             print(f"📩 Processing New Task Request from: {sender}")
                             now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+                            
                             prompt = f"""
 Extract the task action and relative requested time from this email.
 Current local date/time: {now_str} ({TZ_NAME})
@@ -215,10 +234,7 @@ Email content: "{body}"
 
 Assume all relative times (e.g. "tomorrow at 3pm") are in local timezone: {TZ_NAME}.
 Respond strictly in JSON format:
-{{
-  "task": "<description of task>",
-  "target_iso_date": "<ISO 8601 string without offset, e.g. YYYY-MM-DDTHH:MM:SS>"
-}}
+{{"task": "<description of task>", "target_iso_date": "<ISO 8601 string without offset, e.g. YYYY-MM-DDTHH:MM:SS>"}}
 """
 
                             # Gemini API execution with backoff retries
@@ -291,7 +307,6 @@ Respond strictly in JSON format:
                 mail.logout()
             except Exception:
                 pass
-
 
 # --- Main Daemon Loop ---
 if __name__ == "__main__":
