@@ -5,12 +5,12 @@ import time
 from config import *
 
 from services import help
-from services import list
+from services import review
 from services import event
 
 SERVICES = [
     help,
-    list,
+    review,
     event
 ]
 
