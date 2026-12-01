@@ -7,6 +7,7 @@ try:
     HAS_FILELOCK = True
 except ImportError:
     HAS_FILELOCK = False
+    FileLock = None
 
 TZ_NAME = os.environ.get("TZ", "America/Toronto")
 LOCAL_TZ = zoneinfo.ZoneInfo(TZ_NAME)
