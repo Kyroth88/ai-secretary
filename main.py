@@ -106,16 +106,16 @@ def process_inbox():
 
                     handled = False
 
-                    for service in SERVICES:
+                        for service in SERVICES:
 
-                        if service.handle(
-                            sender,
-                            subject,
-                            body
-                        ):
+                            if service.handle(
+                                sender,
+                                subject,
+                                body
+                            ):
 
-                            handled = True
-                            break
+                    handled = True
+                        break
 
                     if handled:
 
