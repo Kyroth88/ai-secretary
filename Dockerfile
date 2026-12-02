@@ -1,4 +1,4 @@
-# Start from an official, lightweight Python base image
+# Modular Docker image for the AI Secretary app.
 FROM python:3.11-slim
 
 WORKDIR /app

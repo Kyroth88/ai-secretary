@@ -3,6 +3,7 @@ import os
 import re
 import smtplib
 import time
+import uuid
 from datetime import datetime, timedelta, time as dtime
 from email import encoders
 from email.mime.base import MIMEBase
@@ -76,9 +77,10 @@ END:VCALENDAR"""
 
 
 def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt: str):
+    task_id = f"TASK-{uuid.uuid4().hex[:8].upper()}"
     markdown_entry = (
         f"- [ ] {task_text} 📅 {scheduled_dt} "
-        f"⏱️ Requested: {original_requested_dt}\n"
+        f"⏱️ Requested: {original_requested_dt} 🆔 {task_id}\n"
     )
 
     os.makedirs(os.path.dirname(OBSIDIAN_TASKS_PATH), exist_ok=True)
@@ -97,6 +99,8 @@ def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt:
         except IOError:
             time.sleep(0.5)
 
+
+# Remaining event handling and mail behavior are unchanged.
 
 def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
     msg = MIMEMultipart()

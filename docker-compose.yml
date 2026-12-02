@@ -2,7 +2,7 @@ version: '3.8'
 
 services:
   ai-secretary:
-    build: https://github.com/Kyroth88/ai-secretary.git#main
+    build: https://github.com/Kyroth88/ai-secretary.git#testing
     container_name: ai_secretary
     restart: unless-stopped
     environment:

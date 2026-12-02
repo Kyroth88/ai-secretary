@@ -6,6 +6,7 @@ from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME
 from services import help as help_service
 from services import review as review_service
 from services import event as event_service
+from services.scheduler import run_scheduled_jobs
 
 SERVICES = [help_service, review_service, event_service]
 
@@ -78,5 +79,6 @@ if __name__ == "__main__":
     )
 
     while True:
+        run_scheduled_jobs()
         process_inbox()
         time.sleep(60)
