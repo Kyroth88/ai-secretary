@@ -1,164 +1,43 @@
-import email
-import imaplib
+import os
+import re
 import time
+import imaplib
+import smtplib
+import email
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
+from email.mime.base import MIMEBase
+from email import encoders
+from datetime import datetime, timedelta, time as dtime
+import zoneinfo
+import json
+import google.genai as genai
 
-from config import *
+# Optional file locking fallback
+try:
+    from filelock import FileLock
+    HAS_FILELOCK = True
+except ImportError:
+    HAS_FILELOCK = False
 
-from services import help
-from services import review
-from services import event
+# --- Configuration & Envs ---
+TZ_NAME = os.environ.get("TZ", "America/Toronto")
+LOCAL_TZ = zoneinfo.ZoneInfo(TZ_NAME)
 
-SERVICES = [
-    help,
-    review,
-    event
-]
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
 
+EMAIL_USER = os.environ.get("EMAIL_USER")
+EMAIL_PASS = os.environ.get("EMAIL_PASS")
 
-def process_inbox():
+IMAP_SERVER = os.environ.get("IMAP_SERVER", "imap.gmail.com")
 
-    mail = None
+SMTP_SERVER = os.environ.get("SMTP_SERVER", "smtp.gmail.com")
+SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
 
-    try:
+OBSIDIAN_TASKS_PATH = os.environ.get(
+    "OBSIDIAN_TASKS_PATH",
+    "/obsidian/Tasks.md"
+)
 
-        mail = imaplib.IMAP4_SSL(
-            IMAP_SERVER
-        )
-
-        mail.login(
-            EMAIL_USER,
-            EMAIL_PASS
-        )
-
-        mail.select("inbox")
-
-        status, messages = mail.search(
-            None,
-            "UNSEEN"
-        )
-
-        if status != "OK":
-            return
-
-        for e_id in messages[0].split():
-
-            try:
-
-                _, msg_data = mail.fetch(
-                    e_id,
-                    "(RFC822)"
-                )
-
-                for response_part in msg_data:
-
-                    if not isinstance(
-                        response_part,
-                        tuple
-                    ):
-                        continue
-
-                    msg = email.message_from_bytes(
-                        response_part[1]
-                    )
-
-                    sender = msg.get("From")
-                    subject = (
-                        msg.get("Subject")
-                        or
-                        "No Subject"
-                    )
-
-                    body = ""
-
-                    if msg.is_multipart():
-
-                        for part in msg.walk():
-
-                            if (
-                                part.get_content_type()
-                                ==
-                                "text/plain"
-                            ):
-
-                                body = (
-                                    part
-                                    .get_payload(
-                                        decode=True
-                                    )
-                                    .decode(
-                                        errors="ignore"
-                                    )
-                                )
-
-                                break
-
-                    else:
-
-                        body = (
-                            msg
-                            .get_payload(
-                                decode=True
-                            )
-                            .decode(
-                                errors="ignore"
-                            )
-                        )
-
-                    handled = False
-
-                        for service in SERVICES:
-
-                            if service.handle(
-                                sender,
-                                subject,
-                                body
-                            ):
-
-                    handled = True
-                        break
-
-                    if handled:
-
-                        mail.store(
-                            e_id,
-                            "+FLAGS",
-                            "\\Seen"
-                        )
-
-            except Exception as msg_err:
-
-                print(
-                    f"❌ Error processing "
-                    f"message {e_id}: "
-                    f"{msg_err}"
-                )
-
-    except Exception as loop_err:
-
-        print(
-            f"❌ Error during "
-            f"processing: "
-            f"{loop_err}"
-        )
-
-    finally:
-
-        if mail:
-
-            try:
-                mail.logout()
-            except Exception:
-                pass
-
-
-if __name__ == "__main__":
-
-    print(
-        f"🤖 AI Secretary operational "
-        f"(Timezone: {TZ_NAME})"
-    )
-
-    while True:
-
-        process_inbox()
-        time.sleep(60)
+client = genai.Client(api_key=GEMINI_API_KEY)
