@@ -1,22 +1,13 @@
-from config import (
-    imaplib,
-    email,
-    time,
-    IMAP_SERVER,
-    EMAIL_USER,
-    EMAIL_PASS
-)
+import imaplib
+import email
+import time
 
+from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME
 from services import help as help_service
 from services import review as review_service
 from services import event as event_service
 
-
-SERVICES = [
-    help_service,
-    review_service,
-    event_service
-]
+SERVICES = [help_service, review_service, event_service]
 
 
 def process_inbox():
@@ -27,73 +18,39 @@ def process_inbox():
         mail.login(EMAIL_USER, EMAIL_PASS)
         mail.select("inbox")
 
-        status, messages = mail.search(None, 'UNSEEN')
-
-        if status == 'OK' and messages[0]:
-
+        status, messages = mail.search(None, "UNSEEN")
+        if status == "OK" and messages[0]:
             for e_id in messages[0].split():
-
                 try:
-                    _, msg_data = mail.fetch(e_id, '(RFC822)')
+                    _, msg_data = mail.fetch(e_id, "(RFC822)")
 
                     for response_part in msg_data:
-
                         if isinstance(response_part, tuple):
-
-                            msg = email.message_from_bytes(
-                                response_part[1]
-                            )
-
+                            msg = email.message_from_bytes(response_part[1])
                             sender = msg.get("From")
                             subject = msg.get("Subject") or "No Subject"
 
-                            # Extract Plaintext Body
                             body = ""
-
                             if msg.is_multipart():
-
                                 for part in msg.walk():
-
                                     if part.get_content_type() == "text/plain":
-                                        body = (
-                                            part.get_payload(
-                                                decode=True
-                                            ).decode(errors='ignore')
-                                        )
+                                        payload = part.get_payload(decode=True)
+                                        body = payload.decode(errors="ignore") if payload else ""
                                         break
-
                             else:
-                                body = (
-                                    msg.get_payload(
-                                        decode=True
-                                    ).decode(errors='ignore')
-                                )
+                                payload = msg.get_payload(decode=True)
+                                body = payload.decode(errors="ignore") if payload else ""
 
                             handled = False
-
                             for service in SERVICES:
-
                                 try:
-                                    if service.handle(
-                                        sender,
-                                        subject,
-                                        body
-                                    ):
+                                    if service.handle(sender, subject, body):
                                         handled = True
-
-                                        # Mark email read ONLY after handler succeeds
-                                        mail.store(
-                                            e_id,
-                                            '+FLAGS',
-                                            '\\Seen'
-                                        )
-
+                                        mail.store(e_id, "+FLAGS", "\\Seen")
                                         break
-
                                 except Exception as service_err:
                                     print(
-                                        f"❌ Service error "
-                                        f"({service.__name__}): "
+                                        f"❌ Service error ({service.__name__}): "
                                         f"{service_err}"
                                     )
 
@@ -101,16 +58,10 @@ def process_inbox():
                                 continue
 
                 except Exception as msg_err:
-                    print(
-                        f"❌ Error processing message ID "
-                        f"{e_id}: {msg_err}"
-                    )
+                    print(f"❌ Error processing message ID {e_id}: {msg_err}")
 
     except Exception as loop_err:
-        print(
-            f"❌ Error during IMAP loop execution: "
-            f"{loop_err}"
-        )
+        print(f"❌ Error during IMAP loop execution: {loop_err}")
 
     finally:
         if mail:
@@ -120,14 +71,10 @@ def process_inbox():
                 pass
 
 
-# --- Main Daemon Loop ---
 if __name__ == "__main__":
-    from config import TZ_NAME
-
     print(
-        f"🤖 AI Secretary operational "
-        f"(Timezone: {TZ_NAME}). "
-        f"Listening for incoming tasks..."
+        f"🤖 AI Secretary operational (Timezone: {TZ_NAME}). "
+        "Listening for incoming tasks..."
     )
 
     while True:
