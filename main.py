@@ -1,43 +1,130 @@
-import os
-import re
-import time
-import imaplib
-import smtplib
-import email
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.mime.base import MIMEBase
-from email import encoders
-from datetime import datetime, timedelta, time as dtime
-import zoneinfo
-import json
-import google.genai as genai
-
-# Optional file locking fallback
-try:
-    from filelock import FileLock
-    HAS_FILELOCK = True
-except ImportError:
-    HAS_FILELOCK = False
-
-# --- Configuration & Envs ---
-TZ_NAME = os.environ.get("TZ", "America/Toronto")
-LOCAL_TZ = zoneinfo.ZoneInfo(TZ_NAME)
-
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-
-EMAIL_USER = os.environ.get("EMAIL_USER")
-EMAIL_PASS = os.environ.get("EMAIL_PASS")
-
-IMAP_SERVER = os.environ.get("IMAP_SERVER", "imap.gmail.com")
-
-SMTP_SERVER = os.environ.get("SMTP_SERVER", "smtp.gmail.com")
-SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
-
-OBSIDIAN_TASKS_PATH = os.environ.get(
-    "OBSIDIAN_TASKS_PATH",
-    "/obsidian/Tasks.md"
+from config import (
+    imaplib,
+    email,
+    time,
+    IMAP_SERVER,
+    EMAIL_USER,
+    EMAIL_PASS
 )
 
-client = genai.Client(api_key=GEMINI_API_KEY)
+from services import help as help_service
+from services import review as review_service
+from services import event as event_service
+
+
+SERVICES = [
+    help_service,
+    review_service,
+    event_service
+]
+
+
+def process_inbox():
+    mail = None
+
+    try:
+        mail = imaplib.IMAP4_SSL(IMAP_SERVER)
+        mail.login(EMAIL_USER, EMAIL_PASS)
+        mail.select("inbox")
+
+        status, messages = mail.search(None, 'UNSEEN')
+
+        if status == 'OK' and messages[0]:
+
+            for e_id in messages[0].split():
+
+                try:
+                    _, msg_data = mail.fetch(e_id, '(RFC822)')
+
+                    for response_part in msg_data:
+
+                        if isinstance(response_part, tuple):
+
+                            msg = email.message_from_bytes(
+                                response_part[1]
+                            )
+
+                            sender = msg.get("From")
+                            subject = msg.get("Subject") or "No Subject"
+
+                            # Extract Plaintext Body
+                            body = ""
+
+                            if msg.is_multipart():
+
+                                for part in msg.walk():
+
+                                    if part.get_content_type() == "text/plain":
+                                        body = (
+                                            part.get_payload(
+                                                decode=True
+                                            ).decode(errors='ignore')
+                                        )
+                                        break
+                            else:
+                                body = (
+                                    msg.get_payload(
+                                        decode=True
+                                    ).decode(errors='ignore')
+                                )
+
+                            handled = False
+
+                            for service in SERVICES:
+
+                                try:
+                                    if service.handle(
+                                        sender,
+                                        subject,
+                                        body
+                                    ):
+                                        handled = True
+                                        mail.store(
+                                            e_id,
+                                            '+FLAGS',
+                                            '\\Seen'
+                                        )
+                                        break
+
+                                except Exception as service_err:
+                                    print(
+                                        f"❌ Service error "
+                                        f"({service.__name__}): "
+                                        f"{service_err}"
+                                    )
+
+                            if handled:
+                                continue
+
+                except Exception as msg_err:
+                    print(
+                        f"❌ Error processing message ID "
+                        f"{e_id}: {msg_err}"
+                    )
+ion as loop_err:
+        print(
+            f"❌ Error during IMAP loop execution: "
+            f"{loop_err}"
+        )
+
+    finally:
+        if mail:
+            try:
+                mail.logout()
+            except Exception:
+                pass
+
+
+# --- Main Daemon Loop ---
+if __name__ == "__main__":
+    from config import TZ_NAME
+
+    print(
+        f"🤖 AI Secretary operational "
+        f"(Timezone: {TZ_NAME}). "
+        f"Listening for incoming tasks..."
+    )
+
+    while True:
+        process_inbox()
+        time.sleep(60)
