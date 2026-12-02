@@ -131,4 +131,5 @@ if __name__ == "__main__":
     )
 
     while True:
-        process_inbox()p(60)
+        process_inbox()
+        time.sleep(60)
