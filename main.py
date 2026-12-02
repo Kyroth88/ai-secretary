@@ -61,6 +61,7 @@ def process_inbox():
                                             ).decode(errors='ignore')
                                         )
                                         break
+
                             else:
                                 body = (
                                     msg.get_payload(
@@ -79,11 +80,14 @@ def process_inbox():
                                         body
                                     ):
                                         handled = True
+
+                                        # Mark email read ONLY after handler succeeds
                                         mail.store(
                                             e_id,
                                             '+FLAGS',
                                             '\\Seen'
                                         )
+
                                         break
 
                                 except Exception as service_err:
@@ -101,7 +105,8 @@ def process_inbox():
                         f"❌ Error processing message ID "
                         f"{e_id}: {msg_err}"
                     )
-ion as loop_err:
+
+    except Exception as loop_err:
         print(
             f"❌ Error during IMAP loop execution: "
             f"{loop_err}"
@@ -126,5 +131,4 @@ if __name__ == "__main__":
     )
 
     while True:
-        process_inbox()
-        time.sleep(60)
+        process_inbox()p(60)
