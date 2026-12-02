@@ -6,9 +6,11 @@ from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME
 from services import help as help_service
 from services import review as review_service
 from services import event as event_service
+from services.task_commands import task_commands
 from services.scheduler import run_scheduled_jobs
 
-SERVICES = [help_service, review_service, event_service]
+# Handle explicit task-management commands before general keyword handlers.
+SERVICES = [task_commands, help_service, review_service, event_service]
 
 
 def process_inbox():
@@ -26,37 +28,34 @@ def process_inbox():
                     _, msg_data = mail.fetch(e_id, "(RFC822)")
 
                     for response_part in msg_data:
-                        if isinstance(response_part, tuple):
-                            msg = email.message_from_bytes(response_part[1])
-                            sender = msg.get("From")
-                            subject = msg.get("Subject") or "No Subject"
+                        if not isinstance(response_part, tuple):
+                            continue
 
-                            body = ""
-                            if msg.is_multipart():
-                                for part in msg.walk():
-                                    if part.get_content_type() == "text/plain":
-                                        payload = part.get_payload(decode=True)
-                                        body = payload.decode(errors="ignore") if payload else ""
-                                        break
-                            else:
-                                payload = msg.get_payload(decode=True)
-                                body = payload.decode(errors="ignore") if payload else ""
+                        msg = email.message_from_bytes(response_part[1])
+                        sender = msg.get("From")
+                        subject = msg.get("Subject") or "No Subject"
 
-                            handled = False
-                            for service in SERVICES:
-                                try:
-                                    if service.handle(sender, subject, body):
-                                        handled = True
-                                        mail.store(e_id, "+FLAGS", "\\Seen")
-                                        break
-                                except Exception as service_err:
-                                    print(
-                                        f"❌ Service error ({service.__name__}): "
-                                        f"{service_err}"
-                                    )
+                        body = ""
+                        if msg.is_multipart():
+                            for part in msg.walk():
+                                if part.get_content_type() == "text/plain":
+                                    payload = part.get_payload(decode=True)
+                                    body = payload.decode(errors="ignore") if payload else ""
+                                    break
+                        else:
+                            payload = msg.get_payload(decode=True)
+                            body = payload.decode(errors="ignore") if payload else ""
 
-                            if handled:
-                                continue
+                        for service in SERVICES:
+                            try:
+                                if service.handle(sender, subject, body):
+                                    mail.store(e_id, "+FLAGS", "\\Seen")
+                                    break
+                            except Exception as service_err:
+                                print(
+                                    f"❌ Service error ({service.__name__}): "
+                                    f"{service_err}"
+                                )
 
                 except Exception as msg_err:
                     print(f"❌ Error processing message ID {e_id}: {msg_err}")

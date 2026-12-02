@@ -38,14 +38,20 @@ def handle(sender: str, subject: str, body: str) -> bool:
 
         help_body = (
             "Hello!\n\n"
-            "I am your AI Secretary. Here is what I can do for you:\n\n"
-            "1. **Task Logging & Scheduling (Stream 1)**:\n"
-            "   - Send an email with a task and a relative time.\n"
-            "   - I log it to Obsidian and send a calendar invite.\n\n"
-            "2. **Task Review (Stream 2)**:\n"
-            "   - Send `task list`, `my tasks`, or `pending tasks`.\n\n"
-            "3. **Help & Capabilities (Stream 3)**:\n"
-            "   - Send `help` or `what can you do`.\n\n"
+            "AI Secretary commands:\n\n"
+            "• Add a task: describe the task and requested time in an email.\n"
+            "• Review tasks: email `task list`, `my tasks`, or `pending tasks`.\n"
+            "• Mark one or more tasks complete: send a line containing `DONE TASK-XXXXXXXX` "
+            "(or `COMPLETE TASK-XXXXXXXX`). Add additional IDs separated by spaces or commas, "
+            "for example `DONE TASK-12AB34CD TASK-56EF78AB`. This checks the Obsidian box "
+            "(`[ ]` to `[x]`) and stops future reminders.\n"
+            "• Remove one or more tasks permanently: send `REMOVE TASK-XXXXXXXX` and optionally "
+            "additional IDs separated by spaces or commas. Removed entries are deleted from "
+            "the Obsidian task file.\n\n"
+            "Task IDs are shown in the task list and Monday summary. Management commands must "
+            "be sent from the configured secretary email account.\n\n"
+            "A Monday 9:30 AM summary lists outstanding tasks. Incomplete overdue tasks receive "
+            "follow-up emails every two business days.\n\n"
             "---\nAI Secretary"
         )
 
