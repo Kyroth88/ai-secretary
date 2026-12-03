@@ -3,7 +3,6 @@ import re
 import smtplib
 from contextlib import nullcontext
 from email.message import EmailMessage
-from email.utils import parseaddr
 
 from config import (
     EMAIL_PASS,
@@ -13,12 +12,17 @@ from config import (
     SMTP_PORT,
     SMTP_SERVER,
 )
+from services.email_utils import extract_new_reply_text
 
+# Existing IDs are 8 hexadecimal characters; accept 5-8 alphanumeric characters
+# so manually assigned IDs such as TASK-12345 can also be handled.
+TASK_ID_RE = re.compile(r"(?<![A-Z0-9])TASK-[A-Z0-9]{5,8}(?![A-Z0-9])", re.IGNORECASE)
 COMMAND_RE = re.compile(
-    r"^(DONE|COMPLETE|REMOVE)\s+(TASK-[A-F0-9]{8}(?:[\s,]+TASK-[A-F0-9]{8})*)\s*[.!]?$",
+    r"(?<![A-Z0-9])(?P<action>DONE|COMPLETE|REMOVE)\b\s*:?[\t ]*"
+    r"(?P<ids>TASK-[A-Z0-9]{5,8}(?:[\s,]+TASK-[A-Z0-9]{5,8})*)"
+    r"(?![A-Z0-9])",
     re.IGNORECASE,
 )
-TASK_ID_RE = re.compile(r"TASK-[A-F0-9]{8}", re.IGNORECASE)
 TASK_LINE_RE = re.compile(r"^(\s*- \[)([ xX])(\] )(.*)$")
 
 if HAS_FILELOCK:
@@ -26,17 +30,18 @@ if HAS_FILELOCK:
 
 
 def _get_command(subject: str, body: str):
-    candidates = [subject.strip()]
-    candidates.extend(line.strip() for line in body.splitlines() if line.strip())
+    """Find a command in the newly-authored reply body or subject."""
+    new_reply = extract_new_reply_text(body)
+    candidates = [new_reply, subject or ""]
 
     for candidate in candidates:
-        # Allow common reply prefixes in the subject, e.g. "Re: DONE TASK-1234ABCD".
-        candidate = re.sub(r"^(?:re:\s*)+", "", candidate, flags=re.IGNORECASE)
-        match = COMMAND_RE.fullmatch(candidate)
-        if match:
-            action = match.group(1).upper()
-            task_ids = [task_id.upper() for task_id in TASK_ID_RE.findall(match.group(2))]
-            return action, list(dict.fromkeys(task_ids))
+        match = COMMAND_RE.search(candidate)
+        if not match:
+            continue
+        action = match.group("action").upper()
+        task_ids = [task_id.upper() for task_id in TASK_ID_RE.findall(match.group("ids"))]
+        task_ids = list(dict.fromkeys(task_ids))
+        return action, task_ids, match.group(0).strip()
     return None
 
 
@@ -109,19 +114,24 @@ def _apply_command(action: str, requested_ids: set[str]):
 
 
 def handle(sender: str, subject: str, body: str) -> bool:
-    parsed_sender = parseaddr(sender or "")[1].casefold()
     command = _get_command(subject, body)
     if command is None:
+        print(f"🔎 Task command parser: no command found for sender={sender!r}, subject={subject!r}")
         return False
 
-    # Destructive or state-changing commands must come from the configured mailbox.
-    if not EMAIL_USER or parsed_sender != EMAIL_USER.casefold():
-        print(f"⚠️ Ignoring task command from unauthorized sender: {sender}")
-        return True
+    action, task_ids, matched_text = command
+    print(
+        f"🎯 Task command matched: sender={sender!r}; subject={subject!r}; "
+        f"command={matched_text!r}; action={action}; task_ids={task_ids!r}"
+    )
 
-    action, task_ids = command
+    # Sender authorization is enforced centrally by main.py via ALLOWED_EMAILS.
     try:
         changed, unchanged, not_found = _apply_command(action, set(task_ids))
+        print(
+            f"🧭 Task command routing: action={action}; changed={sorted(changed)!r}; "
+            f"unchanged={sorted(unchanged)!r}; not_found={sorted(not_found)!r}"
+        )
         if action == "REMOVE":
             lines = [f"Removed tasks: {', '.join(sorted(changed)) or 'none'}."]
         else:
@@ -137,12 +147,16 @@ def handle(sender: str, subject: str, body: str) -> bool:
         try:
             _send_reply("Task command results", "\n".join(lines))
         except Exception as mail_err:
-            # The command is already applied; don't let the inbox dispatcher
-            # fall through and interpret it as a new task if reply delivery fails.
+            # The command is already applied; do not let the dispatcher fall through.
             print(f"❌ Task command applied, but result email failed: {mail_err}")
 
         print(f"✅ Applied {action} command to {len(changed)} task(s)")
         return True
     except Exception as err:
         print(f"❌ Could not apply task command: {err}")
-        return False
+        # A recognized command must not fall through to Help or task creation.
+        try:
+            _send_reply("Task command failed", f"The command could not be applied: {err}\n\nAI Secretary")
+        except Exception as mail_err:
+            print(f"❌ Could not send command failure email: {mail_err}")
+        return True
