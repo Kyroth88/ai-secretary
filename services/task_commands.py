@@ -3,8 +3,10 @@ import re
 import smtplib
 from contextlib import nullcontext
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 from config import (
+    ALLOWED_EMAILS,
     EMAIL_PASS,
     EMAIL_USER,
     HAS_FILELOCK,
@@ -43,6 +45,14 @@ def _get_command(subject: str, body: str):
         task_ids = list(dict.fromkeys(task_ids))
         return action, task_ids, match.group(0).strip()
     return None
+
+
+def _sender_is_allowed(sender: str) -> bool:
+    """Authorize task edits using the same ALLOWED_EMAILS policy as inbox routing."""
+    if not ALLOWED_EMAILS:
+        return True
+    sender_address = parseaddr(sender or "")[1].strip().casefold()
+    return sender_address in ALLOWED_EMAILS
 
 
 def _send_reply(subject: str, body: str):
@@ -120,12 +130,20 @@ def handle(sender: str, subject: str, body: str) -> bool:
         return False
 
     action, task_ids, matched_text = command
+    sender_address = parseaddr(sender or "")[1].strip().casefold()
     print(
         f"🎯 Task command matched: sender={sender!r}; subject={subject!r}; "
         f"command={matched_text!r}; action={action}; task_ids={task_ids!r}"
     )
 
-    # Sender authorization is enforced centrally by main.py via ALLOWED_EMAILS.
+    # Enforce the configured allowlist here as well as in main.py so every
+    # authorized allowlist member can edit tasks, regardless of display-name casing.
+    if not _sender_is_allowed(sender):
+        print(
+            f"🚫 Task command denied: sender {sender_address!r} is not in ALLOWED_EMAILS"
+        )
+        return True
+
     try:
         changed, unchanged, not_found = _apply_command(action, set(task_ids))
         print(
