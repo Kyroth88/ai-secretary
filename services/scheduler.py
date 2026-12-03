@@ -84,39 +84,115 @@ def _read_and_identify_tasks():
     return tasks
 
 
-def format_task_list(tasks):
-    """Format task dictionaries as a readable, date-grouped email list."""
-    if not tasks:
-        return "No tasks recorded yet."
+def format_task_list(tasks, now=None):
+    """Create a concise, phone-friendly executive briefing of tasks."""
+    now = now or datetime.now(LOCAL_TZ)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=LOCAL_TZ)
+    else:
+        now = now.astimezone(LOCAL_TZ)
 
-    open_count = sum(not task["completed"] for task in tasks)
-    completed_count = len(tasks) - open_count
-    lines = [f"Task overview: {open_count} open · {completed_count} completed", ""]
-    grouped = {}
-    for task in tasks:
-        due_at = task["due_at"]
-        group_key = due_at.date() if due_at else None
-        grouped.setdefault(group_key, []).append(task)
+    open_tasks = [task for task in tasks if not task["completed"]]
+    completed_tasks = [task for task in tasks if task["completed"]]
+    overdue = sorted(
+        (task for task in open_tasks if task["due_at"] and task["due_at"] < now),
+        key=lambda task: task["due_at"],
+    )
+    horizon = now + timedelta(days=7)
+    coming_up = sorted(
+        (
+            task for task in open_tasks
+            if task["due_at"] and now <= task["due_at"] <= horizon
+        ),
+        key=lambda task: task["due_at"],
+    )
+    week_end = datetime.combine(
+        now.date() + timedelta(days=6 - now.weekday()), time.max, tzinfo=LOCAL_TZ
+    )
+    due_this_week = sum(
+        now <= task["due_at"] <= week_end
+        for task in open_tasks
+        if task["due_at"] is not None
+    )
 
-    for group_key in sorted((key for key in grouped if key is not None)) + ([None] if None in grouped else []):
-        if group_key is None:
-            heading = "No due date"
-        else:
-            heading = group_key.strftime("%A, %B %d, %Y")
-        lines.extend([heading, "─" * len(heading)])
+    lines = [
+        "📋 DAILY TASK DIGEST",
+        "",
+        f"Open Tasks: {len(open_tasks)}  ·  Overdue Tasks: {len(overdue)}  ·  Due This Week: {due_this_week}",
+        "",
+        "🔥 TOP PRIORITIES",
+    ]
 
-        for task in grouped[group_key]:
+    def add_overdue(task):
+        days = max(1, (now.date() - task["due_at"].date()).days)
+        day_label = "day" if days == 1 else "days"
+        lines.append(f"• {task['description']} — {days} {day_label} overdue")
+
+    if overdue:
+        for task in overdue[:3]:
+            add_overdue(task)
+    else:
+        lines.append("• No overdue tasks")
+
+    lines.extend(["", "⚠️ OVERDUE FOLLOW-UPS"])
+    if len(overdue) > 3:
+        for task in overdue[3:]:
+            add_overdue(task)
+    else:
+        lines.append("• None")
+
+    lines.extend(["", "📅 COMING UP"])
+    if coming_up:
+        for task in coming_up:
             due_at = task["due_at"]
-            status = "✓ Completed" if task["completed"] else "○ Open"
-            if not task["completed"] and due_at and due_at < datetime.now(LOCAL_TZ):
-                status = "⚠ Overdue"
-            time_label = due_at.strftime("%I:%M %p").lstrip("0") if due_at else None
-            schedule = f" · {time_label}" if time_label else ""
-            lines.append(f"{status}  {task['description']}")
-            lines.append(f"         {task['id']}{schedule}")
-        lines.append("")
+            day_delta = (due_at.date() - now.date()).days
+            if day_delta == 0:
+                relative_day = "Today"
+            elif day_delta == 1:
+                relative_day = "Tomorrow"
+            elif day_delta <= 6:
+                relative_day = due_at.strftime("%A")
+            else:
+                relative_day = f"Next {due_at.strftime('%A')}"
+            time_label = due_at.strftime("%I:%M %p").lstrip("0")
+            lines.append(f"• {task['description']} — {relative_day} · {time_label}")
+    else:
+        lines.append("• Nothing due in the next 7 days")
 
-    return "\n".join(lines).rstrip()
+    upcoming_ids = {task["id"] for task in coming_up}
+    overdue_ids = {task["id"] for task in overdue}
+    later = [
+        task for task in open_tasks
+        if task["due_at"] and task["id"] not in overdue_ids and task["id"] not in upcoming_ids
+    ]
+    no_due_date = [task for task in open_tasks if task["due_at"] is None]
+    if later:
+        lines.extend(["", "🗓️ LATER"])
+        for task in sorted(later, key=lambda task: task["due_at"]):
+            lines.append(f"• {task['description']} — {task['due_at'].strftime('%b %-d')}")
+    if no_due_date:
+        lines.extend(["", "📌 NO DUE DATE"])
+        for task in no_due_date:
+            lines.append(f"• {task['description']}")
+    if completed_tasks:
+        lines.extend(["", f"✅ COMPLETED ({len(completed_tasks)})"])
+        for task in completed_tasks:
+            lines.append(f"• {task['description']}")
+
+    lines.extend([
+        "",
+        "⚡ QUICK COMMANDS",
+        "Reply from the configured secretary account:",
+    ])
+    if open_tasks:
+        for task in open_tasks:
+            lines.append(f"• {task['description']} — DONE {task['id']}  |  REMOVE {task['id']}")
+        lines.append("DONE marks complete; REMOVE permanently deletes the task.")
+        lines.append("Use multiple task IDs in one command, separated by spaces or commas.")
+    else:
+        lines.append("• No open tasks to manage.")
+
+    return "\n".join(lines)
 
 
 def _state_path() -> str:
@@ -213,8 +289,6 @@ def run_scheduled_jobs(now=None):
                 continue
 
             try:
-                # Older task rows do not contain an owner; keep their reminders
-                # going to the configured mailbox rather than losing them.
                 recipient = task.get("owner_email") or EMAIL_USER
                 _send_email(
                     recipient,
@@ -232,26 +306,12 @@ def run_scheduled_jobs(now=None):
             except Exception as err:
                 print(f"❌ Could not send follow-up for {task['id']}: {err}")
 
-        # Send once on Monday after 9:30 in configured local timezone. If the
-        # process was down at 9:30, it sends when it next runs that Monday.
         today = now.date()
         summary_date = state.get("last_weekly_summary")
         if now.weekday() == 0 and now.time() >= time(9, 30) and summary_date != today.isoformat():
-            lines = [
-                f"Outstanding tasks as of {now.strftime('%A, %B %d, %Y at %I:%M %p %Z')}:",
-                "",
-                format_task_list(outstanding),
-                "",
-                "Manage tasks by emailing the secretary account with one of these commands:",
-                "• Mark complete: DONE TASK-XXXXXXXX (example: DONE TASK-EB9D87BE). "
-                "You can include multiple task IDs separated by spaces or commas.",
-                "• Permanently delete: REMOVE TASK-XXXXXXXX (multiple IDs are also supported).",
-                "Commands must be sent from the configured secretary email account.",
-            ]
-
+            summary = format_task_list(outstanding, now=now)
             try:
-                # The weekly overview remains a private summary for the mailbox owner.
-                _send_email(EMAIL_USER, "Monday Outstanding Tasks Summary", "\n".join(lines))
+                _send_email(EMAIL_USER, "📋 Daily Task Digest", summary)
                 state["last_weekly_summary"] = today.isoformat()
                 _save_state(state)
                 print("📨 Sent Monday outstanding-task summary")
