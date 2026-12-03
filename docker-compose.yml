@@ -13,7 +13,7 @@ services:
       - EMAIL_PASS=${EMAIL_PASS} #required google app password with no space! (e.g. abcdabcdabcdabcd)
       - IMAP_SERVER=imap.gmail.com
       - SMTP_SERVER=smtp.gmail.com
-      - OBSIDIAN_TASKS_PATH=/vault/Tasks.md  # Changed to match /vault
+      - OBSIDIAN_TASKS_PATH=/vault/Tasks.md  # Changed to match /vault etc.
     volumes:
       # Replace /your/actual/host/path with the real directory on your server
       - /your/actual/host/path:/vault
