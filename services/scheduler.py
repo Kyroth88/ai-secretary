@@ -18,6 +18,7 @@ from config import (
 TASK_LINE_RE = re.compile(r"^(\s*- \[([ xX])\] )(.*)$")
 TASK_ID_RE = re.compile(r"🆔\s*(TASK-[A-F0-9]{8})\b")
 DUE_RE = re.compile(r"📅\s*(\d{4}-\d{2}-\d{2})(?:\s+(\d{2}:\d{2}))?")
+OWNER_RE = re.compile(r"✉️\s*([^\s]+)")
 
 
 def _business_days_after(day: date, count: int) -> date:
@@ -63,13 +64,17 @@ def _read_and_identify_tasks():
             due_time = time.fromisoformat(due_match.group(2) or "09:00")
             due_at = datetime.combine(due_date, due_time, tzinfo=LOCAL_TZ)
 
-        # Task description excludes scheduling and ID metadata.
-        description = re.split(r"\s+(?:📅|⏱️|🆔)\s*", remainder, maxsplit=1)[0].strip()
+        owner_match = OWNER_RE.search(remainder)
+        owner_email = owner_match.group(1) if owner_match else None
+
+        # Task description excludes scheduling, ID, and owner metadata.
+        description = re.split(r"\s+(?:📅|⏱️|🆔|✉️)\s*", remainder, maxsplit=1)[0].strip()
         tasks.append({
             "id": task_id,
             "description": description or remainder.strip(),
             "due_at": due_at,
             "completed": checkbox.lower() == "x",
+            "owner_email": owner_email,
         })
 
     if updated:
@@ -106,20 +111,22 @@ def _save_state(state):
     os.replace(temporary_path, path)
 
 
-def _send_email(subject: str, body: str):
+def _send_email(to_email: str, subject: str, body: str):
     if not EMAIL_USER or not EMAIL_PASS:
         raise RuntimeError("EMAIL_USER and EMAIL_PASS must be configured to send reminders")
+    if not to_email:
+        raise RuntimeError("A recipient email address is required")
 
     message = EmailMessage()
     message["From"] = EMAIL_USER
-    message["To"] = EMAIL_USER
+    message["To"] = to_email
     message["Subject"] = subject
     message.set_content(body)
 
     with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
         server.starttls()
         server.login(EMAIL_USER, EMAIL_PASS)
-        server.send_message(message)
+        server.send_message(message, to_addrs=[to_email])
 
 
 def _reminder_due_at(task, task_state):
@@ -171,7 +178,11 @@ def run_scheduled_jobs(now=None):
                 continue
 
             try:
+                # Older task rows do not contain an owner; keep their reminders
+                # going to the configured mailbox rather than losing them.
+                recipient = task.get("owner_email") or EMAIL_USER
                 _send_email(
+                    recipient,
                     f"Task follow-up: {task['description']}",
                     "This task is still marked incomplete in your Obsidian task list.\n\n"
                     f"Task: {task['description']}\n"
@@ -182,7 +193,7 @@ def run_scheduled_jobs(now=None):
                 )
                 details["last_reminder_date"] = now.date().isoformat()
                 _save_state(state)
-                print(f"📨 Sent follow-up for {task['id']}")
+                print(f"📨 Sent follow-up for {task['id']} to {recipient}")
             except Exception as err:
                 print(f"❌ Could not send follow-up for {task['id']}: {err}")
 
@@ -203,7 +214,8 @@ def run_scheduled_jobs(now=None):
                 lines.append("No outstanding tasks. Great work!")
 
             try:
-                _send_email("Monday Outstanding Tasks Summary", "\n".join(lines))
+                # The weekly overview remains a private summary for the mailbox owner.
+                _send_email(EMAIL_USER, "Monday Outstanding Tasks Summary", "\n".join(lines))
                 state["last_weekly_summary"] = today.isoformat()
                 _save_state(state)
                 print("📨 Sent Monday outstanding-task summary")

@@ -9,6 +9,7 @@ from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+from email.utils import parseaddr
 
 from config import (
     LOCAL_TZ,
@@ -76,11 +77,17 @@ END:VEVENT
 END:VCALENDAR"""
 
 
-def append_to_obsidian(task_text: str, original_requested_dt: str, scheduled_dt: str):
+def append_to_obsidian(
+    task_text: str,
+    original_requested_dt: str,
+    scheduled_dt: str,
+    owner_email: str | None = None,
+):
     task_id = f"TASK-{uuid.uuid4().hex[:8].upper()}"
+    owner_metadata = f" ✉️ {owner_email}" if owner_email else ""
     markdown_entry = (
         f"- [ ] {task_text} 📅 {scheduled_dt} "
-        f"⏱️ Requested: {original_requested_dt} 🆔 {task_id}\n"
+        f"⏱️ Requested: {original_requested_dt} 🆔 {task_id}{owner_metadata}\n"
     )
 
     os.makedirs(os.path.dirname(OBSIDIAN_TASKS_PATH), exist_ok=True)
@@ -172,11 +179,19 @@ Respond strictly in JSON format:
         if raw_dt.tzinfo is None:
             raw_dt = raw_dt.replace(tzinfo=LOCAL_TZ)
 
+        originator_email = parseaddr(sender or "")[1].strip()
+        if (
+            not originator_email
+            or "@" not in originator_email
+            or any(character.isspace() for character in originator_email)
+        ):
+            raise ValueError("Could not determine the task originator's email address")
+
         scheduled_dt = calculate_business_slot(raw_dt)
         req_str = raw_dt.strftime("%Y-%m-%d %H:%M")
         sched_str = scheduled_dt.strftime("%Y-%m-%d %H:%M")
 
-        append_to_obsidian(data["task"], req_str, sched_str)
+        append_to_obsidian(data["task"], req_str, sched_str, originator_email)
         ics_content = create_ics_content(data["task"], scheduled_dt)
 
         reply_body = (
@@ -188,7 +203,7 @@ Respond strictly in JSON format:
             "Attached is your calendar invite."
         )
 
-        send_reply_with_ics(sender, subject, reply_body, ics_content)
+        send_reply_with_ics(originator_email, subject, reply_body, ics_content)
         print(f"✅ Successfully processed task: {data['task']}")
         return True
 
