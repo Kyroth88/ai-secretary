@@ -24,4 +24,13 @@ SMTP_PORT = int(os.environ.get("SMTP_PORT", 587))
 
 OBSIDIAN_TASKS_PATH = os.environ.get("OBSIDIAN_TASKS_PATH", "/obsidian/Tasks.md")
 
+# Optional comma- or semicolon-separated allowlist for all incoming email interactions.
+# Configure ALLOWED_EMAILS in the deployment environment.
+_allowed_raw = os.environ.get("ALLOWED_EMAILS", "")
+ALLOWED_EMAILS = {
+    address.strip().casefold()
+    for address in _allowed_raw.replace(";", ",").split(",")
+    if address.strip()
+}
+
 client = genai.Client(api_key=GEMINI_API_KEY)

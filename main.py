@@ -1,8 +1,9 @@
 import imaplib
 import email
 import time
+from email.utils import parseaddr
 
-from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME
+from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME, ALLOWED_EMAILS
 from services import help as help_service
 from services import review as review_service
 from services import event as event_service
@@ -11,6 +12,15 @@ from services.scheduler import run_scheduled_jobs
 
 # Handle explicit task-management commands before general keyword handlers.
 SERVICES = [task_commands, help_service, review_service, event_service]
+
+
+def sender_is_allowed(sender: str) -> bool:
+    """Return whether a sender is permitted to interact with the secretary."""
+    if not ALLOWED_EMAILS:
+        return True
+
+    sender_address = parseaddr(sender or "")[1].strip().casefold()
+    return sender_address in ALLOWED_EMAILS
 
 
 def process_inbox():
@@ -34,6 +44,12 @@ def process_inbox():
                         msg = email.message_from_bytes(response_part[1])
                         sender = msg.get("From")
                         subject = msg.get("Subject") or "No Subject"
+
+                        if not sender_is_allowed(sender):
+                            sender_address = parseaddr(sender or "")[1].strip()
+                            print(f"⚠️ Ignoring email from unauthorized sender: {sender_address or sender}")
+                            mail.store(e_id, "+FLAGS", "\\Seen")
+                            break
 
                         body = ""
                         if msg.is_multipart():
