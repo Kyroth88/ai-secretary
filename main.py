@@ -6,7 +6,7 @@ from config import IMAP_SERVER, EMAIL_USER, EMAIL_PASS, TZ_NAME
 from services import help as help_service
 from services import review as review_service
 from services import event as event_service
-from services.task_commands import task_commands
+from services import task_commands
 from services.scheduler import run_scheduled_jobs
 
 # Handle explicit task-management commands before general keyword handlers.
