@@ -8,8 +8,8 @@ from config import (
     EMAIL_PASS,
     SMTP_SERVER,
     SMTP_PORT,
-    OBSIDIAN_TASKS_PATH,
 )
+from services.scheduler import _read_and_identify_tasks, format_task_list
 
 REVIEW_KEYWORDS = [
     "task list",
@@ -22,13 +22,9 @@ REVIEW_KEYWORDS = [
 
 
 def get_obsidian_tasks() -> str:
-    if not os.path.exists(OBSIDIAN_TASKS_PATH):
+    if not os.path.exists(os.environ.get("OBSIDIAN_TASKS_PATH", "/obsidian/Tasks.md")):
         return "No tasks recorded yet."
-
-    with open(OBSIDIAN_TASKS_PATH, "r", encoding="utf-8") as task_file:
-        content = task_file.read().strip()
-
-    return content if content else "Task list is currently empty."
+    return format_task_list(_read_and_identify_tasks())
 
 
 def send_plain_reply(to_email: str, subject: str, body: str):
@@ -63,8 +59,13 @@ def handle(sender: str, subject: str, body: str) -> bool:
 
         reply_body = (
             "Hello!\n\n"
-            "Here is your current task log from Obsidian:\n\n"
+            "Here is your task list:\n\n"
             f"{current_tasks}\n\n"
+            "Manage tasks by emailing the secretary account with one of these commands:\n"
+            "• Mark complete: DONE TASK-XXXXXXXX (example: DONE TASK-EB9D87BE). "
+            "You can include multiple task IDs separated by spaces or commas.\n"
+            "• Permanently delete: REMOVE TASK-XXXXXXXX (multiple IDs are also supported).\n"
+            "Commands must be sent from the configured secretary email account.\n\n"
             "---\nAI Secretary"
         )
 

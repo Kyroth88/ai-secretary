@@ -84,6 +84,41 @@ def _read_and_identify_tasks():
     return tasks
 
 
+def format_task_list(tasks):
+    """Format task dictionaries as a readable, date-grouped email list."""
+    if not tasks:
+        return "No tasks recorded yet."
+
+    open_count = sum(not task["completed"] for task in tasks)
+    completed_count = len(tasks) - open_count
+    lines = [f"Task overview: {open_count} open · {completed_count} completed", ""]
+    grouped = {}
+    for task in tasks:
+        due_at = task["due_at"]
+        group_key = due_at.date() if due_at else None
+        grouped.setdefault(group_key, []).append(task)
+
+    for group_key in sorted((key for key in grouped if key is not None)) + ([None] if None in grouped else []):
+        if group_key is None:
+            heading = "No due date"
+        else:
+            heading = group_key.strftime("%A, %B %d, %Y")
+        lines.extend([heading, "─" * len(heading)])
+
+        for task in grouped[group_key]:
+            due_at = task["due_at"]
+            status = "✓ Completed" if task["completed"] else "○ Open"
+            if not task["completed"] and due_at and due_at < datetime.now(LOCAL_TZ):
+                status = "⚠ Overdue"
+            time_label = due_at.strftime("%I:%M %p").lstrip("0") if due_at else None
+            schedule = f" · {time_label}" if time_label else ""
+            lines.append(f"{status}  {task['description']}")
+            lines.append(f"         {task['id']}{schedule}")
+        lines.append("")
+
+    return "\n".join(lines).rstrip()
+
+
 def _state_path() -> str:
     return OBSIDIAN_TASKS_PATH + ".scheduler.json"
 
@@ -203,15 +238,16 @@ def run_scheduled_jobs(now=None):
         summary_date = state.get("last_weekly_summary")
         if now.weekday() == 0 and now.time() >= time(9, 30) and summary_date != today.isoformat():
             lines = [
-                f"Outstanding tasks as of {now.strftime('%A, %Y-%m-%d %H:%M %Z')}:",
+                f"Outstanding tasks as of {now.strftime('%A, %B %d, %Y at %I:%M %p %Z')}:",
                 "",
+                format_task_list(outstanding),
+                "",
+                "Manage tasks by emailing the secretary account with one of these commands:",
+                "• Mark complete: DONE TASK-XXXXXXXX (example: DONE TASK-EB9D87BE). "
+                "You can include multiple task IDs separated by spaces or commas.",
+                "• Permanently delete: REMOVE TASK-XXXXXXXX (multiple IDs are also supported).",
+                "Commands must be sent from the configured secretary email account.",
             ]
-            if outstanding:
-                for task in outstanding:
-                    due = task["due_at"].strftime("%Y-%m-%d %H:%M") if task["due_at"] else "no due date"
-                    lines.append(f"- {task['description']} (ID: {task['id']}; scheduled: {due})")
-            else:
-                lines.append("No outstanding tasks. Great work!")
 
             try:
                 # The weekly overview remains a private summary for the mailbox owner.
