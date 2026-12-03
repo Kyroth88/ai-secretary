@@ -85,21 +85,21 @@ def _read_and_identify_tasks():
 
 
 def format_task_list(tasks, now=None):
-    """Create a concise, phone-friendly executive briefing of tasks."""
+    """Render a compact, plain-text digest containing only active tasks."""
     now = now or datetime.now(LOCAL_TZ)
     if now.tzinfo is None:
         now = now.replace(tzinfo=LOCAL_TZ)
     else:
         now = now.astimezone(LOCAL_TZ)
 
+    # Filter completed tasks before calculating any totals or sections.
     open_tasks = [task for task in tasks if not task["completed"]]
-    completed_tasks = [task for task in tasks if task["completed"]]
     overdue = sorted(
         (task for task in open_tasks if task["due_at"] and task["due_at"] < now),
         key=lambda task: task["due_at"],
     )
     horizon = now + timedelta(days=7)
-    coming_up = sorted(
+    upcoming = sorted(
         (
             task for task in open_tasks
             if task["due_at"] and now <= task["due_at"] <= horizon
@@ -115,84 +115,65 @@ def format_task_list(tasks, now=None):
         if task["due_at"] is not None
     )
 
+    divider = "────────────────────────"
     lines = [
         "📋 DAILY TASK DIGEST",
         "",
-        f"Open Tasks: {len(open_tasks)}  ·  Overdue Tasks: {len(overdue)}  ·  Due This Week: {due_this_week}",
+        f"Open Tasks: {len(open_tasks)} · Overdue Tasks: {len(overdue)} · Due This Week: {due_this_week}",
         "",
+        divider,
         "🔥 TOP PRIORITIES",
+        "",
     ]
 
-    def add_overdue(task):
-        days = max(1, (now.date() - task["due_at"].date()).days)
-        day_label = "day" if days == 1 else "days"
-        lines.append(f"• {task['description']} — {days} {day_label} overdue")
+    def add_task(task, detail):
+        lines.extend([f"{task['description']} ({detail})", f"[{task['id']}]", ""])
 
-    if overdue:
-        for task in overdue[:3]:
-            add_overdue(task)
+    # With no explicit priority metadata, the oldest overdue items are the
+    # highest-priority follow-ups, consistent with the existing digest behavior.
+    priorities = overdue[:3]
+    if priorities:
+        for task in priorities:
+            days = max(1, (now.date() - task["due_at"].date()).days)
+            label = "day" if days == 1 else "days"
+            add_task(task, f"{days} {label} overdue")
     else:
-        lines.append("• No overdue tasks")
+        lines.extend(["No overdue priorities", ""])
 
-    lines.extend(["", "⚠️ OVERDUE FOLLOW-UPS"])
-    if len(overdue) > 3:
-        for task in overdue[3:]:
-            add_overdue(task)
+    lines.extend([divider, "⚠️ OVERDUE", ""])
+    remaining_overdue = overdue[3:]
+    if remaining_overdue:
+        for task in remaining_overdue:
+            days = max(1, (now.date() - task["due_at"].date()).days)
+            label = "day" if days == 1 else "days"
+            add_task(task, f"{days} {label} overdue")
     else:
-        lines.append("• None")
+        lines.extend(["None", ""])
 
-    lines.extend(["", "📅 COMING UP"])
-    if coming_up:
-        for task in coming_up:
+    lines.extend([divider, "📅 UPCOMING", ""])
+    if upcoming:
+        for task in upcoming:
             due_at = task["due_at"]
             day_delta = (due_at.date() - now.date()).days
             if day_delta == 0:
                 relative_day = "Today"
             elif day_delta == 1:
                 relative_day = "Tomorrow"
-            elif day_delta <= 6:
-                relative_day = due_at.strftime("%A")
             else:
-                relative_day = f"Next {due_at.strftime('%A')}"
+                relative_day = due_at.strftime("%A")
             time_label = due_at.strftime("%I:%M %p").lstrip("0")
-            lines.append(f"• {task['description']} — {relative_day} · {time_label}")
+            add_task(task, f"{relative_day} {time_label}")
     else:
-        lines.append("• Nothing due in the next 7 days")
-
-    upcoming_ids = {task["id"] for task in coming_up}
-    overdue_ids = {task["id"] for task in overdue}
-    later = [
-        task for task in open_tasks
-        if task["due_at"] and task["id"] not in overdue_ids and task["id"] not in upcoming_ids
-    ]
-    no_due_date = [task for task in open_tasks if task["due_at"] is None]
-    if later:
-        lines.extend(["", "🗓️ LATER"])
-        for task in sorted(later, key=lambda task: task["due_at"]):
-            lines.append(f"• {task['description']} — {task['due_at'].strftime('%b %-d')}")
-    if no_due_date:
-        lines.extend(["", "📌 NO DUE DATE"])
-        for task in no_due_date:
-            lines.append(f"• {task['description']}")
-    if completed_tasks:
-        lines.extend(["", f"✅ COMPLETED ({len(completed_tasks)})"])
-        for task in completed_tasks:
-            lines.append(f"• {task['description']}")
+        lines.extend(["Nothing due in the next 7 days", ""])
 
     lines.extend([
+        divider,
+        "🛠️ COMMANDS",
         "",
-        "⚡ QUICK COMMANDS",
-        "Reply from the configured secretary account:",
+        "DONE TASK-ID",
+        "REMOVE TASK-ID",
     ])
-    if open_tasks:
-        for task in open_tasks:
-            lines.append(f"• {task['description']} — DONE {task['id']}  |  REMOVE {task['id']}")
-        lines.append("DONE marks complete; REMOVE permanently deletes the task.")
-        lines.append("Use multiple task IDs in one command, separated by spaces or commas.")
-    else:
-        lines.append("• No open tasks to manage.")
-
-    return "\n".join(lines)
+    return "\n".join(lines).rstrip()
 
 
 def _state_path() -> str:
@@ -323,3 +304,4 @@ def run_scheduled_jobs(now=None):
     except Exception as err:
         # Scheduler failures should not stop inbox processing.
         print(f"❌ Scheduled task check failed: {err}")
+
