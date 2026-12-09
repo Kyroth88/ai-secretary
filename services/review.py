@@ -21,6 +21,9 @@ REVIEW_KEYWORDS = [
     "show tasks",
     "get tasks",
     "pending tasks",
+    "review tasks",
+    "list of tasks",
+    "outstanding tasks",
 ]
 
 
