@@ -23,6 +23,8 @@ from config import (
     client,
     HAS_FILELOCK,
 )
+from services.help import is_help_request
+from services.review import is_review_request
 
 if HAS_FILELOCK:
     from filelock import FileLock
@@ -107,8 +109,6 @@ def append_to_obsidian(
             time.sleep(0.5)
 
 
-# Remaining event handling and mail behavior are unchanged.
-
 def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
     msg = MIMEMultipart()
     msg["From"] = EMAIL_USER
@@ -131,17 +131,29 @@ def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
 
 
 def handle(sender: str, subject: str, body: str) -> bool:
+    # This service is the final router fallback. Do not let requests already
+    # recognized as help/task-list queries become new calendar tasks, even if
+    # their earlier handler failed to send a reply.
+    if is_help_request(subject, body) or is_review_request(subject, body):
+        print("↪️ Event handler skipped a help or task-list request")
+        return True
+
     try:
-        print(f"📩 Processing New Task Request from: {sender}")
+        print(f"📩 Checking whether message from {sender} requests a scheduled task")
         now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
         prompt = f"""
-Extract the task action and relative requested time from this email.
+Determine whether the sender is asking the secretary to create/schedule a task.
+A task request must be an actual instruction to schedule or track an action, not
+an informational email, question, request to see the task list, or general
+conversation. Do not infer a task merely because the message mentions a task.
+If it is not a task-creation request, set is_task_request to false.
 Current local date/time: {now_str} ({TZ_NAME})
-Email content: "{body}"
-Assume all relative times are in local timezone: {TZ_NAME}.
+Email content: """{body}"""
+Assume requested times are in local timezone: {TZ_NAME}.
 Respond strictly in JSON format:
-{{"task": "<description>", "target_iso_date": "<ISO 8601 without offset>"}}
+{{"is_task_request": true, "task": "<description>", "target_iso_date": "<ISO 8601 without offset>"}}
+For a non-task email, respond with {{"is_task_request": false}}.
 """
 
         response = None
@@ -173,6 +185,14 @@ Respond strictly in JSON format:
             return False
 
         data = json.loads(json_match.group(0))
+        if data.get("is_task_request") is not True:
+            print("↪️ Event handler ignored a message that is not a task request")
+            return True
+
+        if not data.get("task") or not data.get("target_iso_date"):
+            print("❌ Task request is missing task details or a requested date")
+            return False
+
         iso_str = data["target_iso_date"].replace("Z", "")
         raw_dt = datetime.fromisoformat(iso_str)
 
