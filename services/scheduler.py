@@ -1,3 +1,4 @@
+import html
 import json
 import os
 import re
@@ -85,14 +86,14 @@ def _read_and_identify_tasks():
 
 
 def format_task_list(tasks, now=None):
-    """Render a compact, plain-text digest containing only active tasks."""
+    """Render the active-task digest as an email-safe HTML dashboard."""
     now = now or datetime.now(LOCAL_TZ)
     if now.tzinfo is None:
         now = now.replace(tzinfo=LOCAL_TZ)
     else:
         now = now.astimezone(LOCAL_TZ)
 
-    # Filter completed tasks before calculating any totals or sections.
+    # Keep the existing selection, ordering, and count logic unchanged.
     open_tasks = [task for task in tasks if not task["completed"]]
     overdue = sorted(
         (task for task in open_tasks if task["due_at"] and task["due_at"] < now),
@@ -115,43 +116,77 @@ def format_task_list(tasks, now=None):
         if task["due_at"] is not None
     )
 
-    divider = "────────────────────────"
-    lines = [
-        "📋 DAILY TASK DIGEST",
-        "",
-        f"Open Tasks: {len(open_tasks)} · Overdue Tasks: {len(overdue)} · Due This Week: {due_this_week}",
-        "",
-        divider,
-        "🔥 TOP PRIORITIES",
-        "",
-    ]
+    def task_card(task, detail, days_overdue=None):
+        if days_overdue is None:
+            card_class = "future"
+            background, border, accent = "#f0fdf4", "#16a34a", "#166534"
+        elif days_overdue >= 14:
+            card_class = "critical"
+            background, border, accent = "#fef2f2", "#dc2626", "#991b1b"
+        elif days_overdue >= 7:
+            card_class = "warning"
+            background, border, accent = "#fff7ed", "#f97316", "#9a3412"
+        else:
+            card_class = "overdue"
+            background, border, accent = "#fefce8", "#eab308", "#854d0e"
 
-    def add_task(task, detail):
-        lines.extend([f"{task['description']} ({detail})", f"[{task['id']}]", ""])
+        safe_title = html.escape(str(task["description"]))
+        safe_id = html.escape(str(task["id"]))
+        if days_overdue is not None:
+            icon = "🔴" if days_overdue >= 14 else "🟠" if days_overdue >= 7 else "🟡"
+        else:
+            icon = "🟢"
+        safe_detail = html.escape(detail)
+        return (
+            f'<div class="task-card {card_class}" style="margin:0 0 12px;padding:16px 18px;'
+            f'background:{background};border-left:5px solid {border};border-radius:6px;">'
+            f'<div class="title" style="font-size:17px;line-height:1.4;font-weight:700;'
+            f'color:#1f2937;margin:0 0 5px;">{safe_title}</div>'
+            f'<div class="status" style="font-size:14px;line-height:1.5;color:{accent};'
+            f'margin:0 0 8px;">{icon} {safe_detail}</div>'
+            f'<div class="task-id" style="font-size:12px;color:#4b5563;">'
+            f'<code style="font-family:Consolas,Monaco,monospace;background:#ffffff;'
+            f'padding:3px 6px;border:1px solid #e5e7eb;border-radius:3px;">{safe_id}</code>'
+            f'</div></div>'
+        )
 
-    # With no explicit priority metadata, the oldest overdue items are the
-    # highest-priority follow-ups, consistent with the existing digest behavior.
+    def section(title, content):
+        return (
+            f'<h2 style="font-size:18px;line-height:1.4;color:#1f2937;'
+            f'margin:26px 0 12px;padding-bottom:7px;border-bottom:1px solid #e5e7eb;">'
+            f'{title}</h2>{content}'
+        )
+
     priorities = overdue[:3]
     if priorities:
-        for task in priorities:
-            days = max(1, (now.date() - task["due_at"].date()).days)
-            label = "day" if days == 1 else "days"
-            add_task(task, f"{days} {label} overdue")
+        priority_cards = "".join(
+            task_card(
+                task,
+                f"{days := max(1, (now.date() - task['due_at'].date()).days)} "
+                f"{'day' if days == 1 else 'days'} overdue",
+                days,
+            )
+            for task in priorities
+        )
     else:
-        lines.extend(["No overdue priorities", ""])
+        priority_cards = '<p style="margin:0;color:#6b7280;">No overdue priorities</p>'
 
-    lines.extend([divider, "⚠️ OVERDUE", ""])
     remaining_overdue = overdue[3:]
     if remaining_overdue:
-        for task in remaining_overdue:
-            days = max(1, (now.date() - task["due_at"].date()).days)
-            label = "day" if days == 1 else "days"
-            add_task(task, f"{days} {label} overdue")
+        other_cards = "".join(
+            task_card(
+                task,
+                f"{days := max(1, (now.date() - task['due_at'].date()).days)} "
+                f"{'day' if days == 1 else 'days'} overdue",
+                days,
+            )
+            for task in remaining_overdue
+        )
     else:
-        lines.extend(["None", ""])
+        other_cards = '<p style="margin:0;color:#6b7280;">None</p>'
 
-    lines.extend([divider, "📅 UPCOMING", ""])
     if upcoming:
+        upcoming_cards = ""
         for task in upcoming:
             due_at = task["due_at"]
             day_delta = (due_at.date() - now.date()).days
@@ -162,18 +197,36 @@ def format_task_list(tasks, now=None):
             else:
                 relative_day = due_at.strftime("%A")
             time_label = due_at.strftime("%I:%M %p").lstrip("0")
-            add_task(task, f"{relative_day} {time_label}")
+            upcoming_cards += task_card(task, f"{relative_day} {time_label}")
     else:
-        lines.extend(["Nothing due in the next 7 days", ""])
+        upcoming_cards = (
+            '<p style="margin:0;padding:14px 16px;background:#f9fafb;'
+            'border-radius:6px;color:#6b7280;">Nothing due in the next 7 days</p>'
+        )
 
-    lines.extend([
-        divider,
-        "🛠️ COMMANDS",
-        "",
-        "DONE TASK-ID",
-        "REMOVE TASK-ID",
-    ])
-    return "\n".join(lines).rstrip()
+    return (
+        '<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#f3f4f6;'
+        'font-family:Arial,Helvetica,sans-serif;color:#1f2937;">'
+        '<div style="max-width:680px;margin:0 auto;padding:24px;background:#ffffff;'
+        'border:1px solid #e5e7eb;border-radius:10px;">'
+        '<h1 style="font-size:28px;line-height:1.25;color:#111827;margin:0 0 18px;">'
+        '📋 Daily Task Digest</h1>'
+        '<div style="padding:16px 18px;background:#eff6ff;border:1px solid #bfdbfe;'
+        'border-radius:7px;font-size:15px;line-height:1.6;color:#1e3a8a;">'
+        f'<strong>Open Tasks:</strong> {len(open_tasks)} &nbsp;|&nbsp; '
+        f'<strong>Overdue:</strong> {len(overdue)} &nbsp;|&nbsp; '
+        f'<strong>Due This Week:</strong> {due_this_week}</div>'
+        f'{section("🔥 Top Priorities", priority_cards)}'
+        f'{section("⚠️ Other Overdue", other_cards)}'
+        f'{section("📅 Upcoming", upcoming_cards)}'
+        '<div style="margin-top:26px;padding:16px 18px;background:#f9fafb;'
+        'border:1px solid #e5e7eb;border-radius:7px;">'
+        '<h2 style="font-size:17px;color:#1f2937;margin:0 0 9px;">🛠 Quick Commands</h2>'
+        '<div style="font-family:Consolas,Monaco,monospace;font-size:13px;line-height:1.8;'
+        'color:#374151;">DONE TASK-ID<br>REMOVE TASK-ID</div></div>'
+        '<p style="margin:22px 0 0;color:#6b7280;font-size:13px;">AI Secretary</p>'
+        '</div></body></html>'
+    )
 
 
 def _state_path() -> str:
@@ -213,7 +266,11 @@ def _send_email(to_email: str, subject: str, body: str):
     message["From"] = EMAIL_USER
     message["To"] = to_email
     message["Subject"] = subject
-    message.set_content(body)
+    if body.lstrip().lower().startswith("<!doctype html"):
+        message.set_content("Your email client does not support HTML. Please view this message in an HTML-capable email client.")
+        message.add_alternative(body, subtype="html")
+    else:
+        message.set_content(body)
 
     with smtplib.SMTP(SMTP_SERVER, SMTP_PORT) as server:
         server.starttls()
@@ -295,7 +352,7 @@ def run_scheduled_jobs(now=None):
                 _send_email(EMAIL_USER, "📋 Daily Task Digest", summary)
                 state["last_weekly_summary"] = today.isoformat()
                 _save_state(state)
-                print("📨 Sent Monday outstanding-task summary")
+                print("📨 Sent Monday task summary")
             except Exception as err:
                 print(f"❌ Could not send Monday task summary: {err}")
         else:
@@ -304,4 +361,3 @@ def run_scheduled_jobs(now=None):
     except Exception as err:
         # Scheduler failures should not stop inbox processing.
         print(f"❌ Scheduled task check failed: {err}")
-
