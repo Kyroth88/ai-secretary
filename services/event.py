@@ -23,8 +23,7 @@ from config import (
     client,
     HAS_FILELOCK,
 )
-from services.help import is_help_request
-from services.review import is_review_request
+from services.email_utils import extract_new_reply_text
 
 if HAS_FILELOCK:
     from filelock import FileLock
@@ -130,30 +129,55 @@ def send_reply_with_ics(to_email: str, subject: str, body: str, ics_data: str):
         server.send_message(msg)
 
 
+def _is_non_task_message(subject: str, body: str) -> bool:
+    """Route help, review, and command requests away from task scheduling."""
+    text = f"{subject or ''}\n{extract_new_reply_text(body or '')}".casefold()
+
+    help_patterns = (
+        r"\bhelp\b", r"what can you do", r"\bcommands\b", r"\boptions\b",
+        r"secretary info",
+    )
+    review_patterns = (
+        r"\btask\s+list\b", r"\bmy\s+tasks\b", r"\bshow\s+(?:my\s+)?tasks\b",
+        r"\bget\s+(?:my\s+)?tasks\b", r"\bpending\s+tasks\b",
+        r"\bstatus\s+check\b", r"send\s+(?:me\s+)?(?:my\s+|the\s+)?task\s+list",
+    )
+    command_patterns = (
+        r"\bdone\b\s+TASK-[A-F0-9]{8}\b",
+        r"\bcomplete\b\s+TASK-[A-F0-9]{8}\b",
+        r"\bremove\b\s+TASK-[A-F0-9]{8}\b",
+    )
+
+    return (
+        any(re.search(pattern, text, re.IGNORECASE) for pattern in help_patterns)
+        or any(re.search(pattern, text, re.IGNORECASE) for pattern in review_patterns)
+        or any(re.search(pattern, text, re.IGNORECASE) for pattern in command_patterns)
+    )
+
+
 def handle(sender: str, subject: str, body: str) -> bool:
-    # This service is the final router fallback. Do not let requests already
-    # recognized as help/task-list queries become new calendar tasks, even if
-    # their earlier handler failed to send a reply.
-    if is_help_request(subject, body) or is_review_request(subject, body):
-        print("↪️ Event handler skipped a help or task-list request")
+    # This is the final fallback, not a classifier for every incoming email.
+    if _is_non_task_message(subject, body):
+        print("↪️ Event handler skipped a help, review, or command request")
         return True
 
     try:
         print(f"📩 Checking whether message from {sender} requests a scheduled task")
         now_str = datetime.now(LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+        email_text = extract_new_reply_text(body or "")
 
         prompt = f"""
-Determine whether the sender is asking the secretary to create/schedule a task.
-A task request must be an actual instruction to schedule or track an action, not
-an informational email, question, request to see the task list, or general
-conversation. Do not infer a task merely because the message mentions a task.
-If it is not a task-creation request, set is_task_request to false.
+Determine whether the email is an explicit request to create and schedule a task.
+Do not create a task for questions, greetings, help requests, task reviews,
+status requests, commands, or general conversation.
+Only return is_task_request=true when there is an action to track AND a requested
+relative or absolute time.
 Current local date/time: {now_str} ({TZ_NAME})
-Email content: """{body}"""
-Assume requested times are in local timezone: {TZ_NAME}.
+Email content: {email_text}
 Respond strictly in JSON format:
 {{"is_task_request": true, "task": "<description>", "target_iso_date": "<ISO 8601 without offset>"}}
-For a non-task email, respond with {{"is_task_request": false}}.
+For an email that is not an explicit scheduled-task request, respond:
+{{"is_task_request": false}}
 """
 
         response = None
