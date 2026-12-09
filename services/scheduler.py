@@ -68,7 +68,6 @@ def _read_and_identify_tasks():
         owner_match = OWNER_RE.search(remainder)
         owner_email = owner_match.group(1) if owner_match else None
 
-        # Task description excludes scheduling, ID, and owner metadata.
         description = re.split(r"\s+(?:📅|⏱️|🆔|✉️)\s*", remainder, maxsplit=1)[0].strip()
         tasks.append({
             "id": task_id,
@@ -93,17 +92,22 @@ def format_task_list(tasks, now=None):
     else:
         now = now.astimezone(LOCAL_TZ)
 
-    # Keep the existing selection, ordering, and count logic unchanged.
-    open_tasks = [task for task in tasks if not task["completed"]]
+    tasks = tasks if isinstance(tasks, list) else []
+    open_tasks = [task for task in tasks if isinstance(task, dict) and not task.get("completed", False)]
     overdue = sorted(
-        (task for task in open_tasks if task["due_at"] and task["due_at"] < now),
+        (
+            task for task in open_tasks
+            if isinstance(task.get("due_at"), datetime)
+            and task["due_at"] < now
+        ),
         key=lambda task: task["due_at"],
     )
     horizon = now + timedelta(days=7)
     upcoming = sorted(
         (
             task for task in open_tasks
-            if task["due_at"] and now <= task["due_at"] <= horizon
+            if isinstance(task.get("due_at"), datetime)
+            and now <= task["due_at"] <= horizon
         ),
         key=lambda task: task["due_at"],
     )
@@ -111,9 +115,10 @@ def format_task_list(tasks, now=None):
         now.date() + timedelta(days=6 - now.weekday()), time.max, tzinfo=LOCAL_TZ
     )
     due_this_week = sum(
-        now <= task["due_at"] <= week_end
+        1
         for task in open_tasks
-        if task["due_at"] is not None
+        if isinstance(task.get("due_at"), datetime)
+        and now <= task["due_at"] <= week_end
     )
 
     def task_card(task, detail, days_overdue=None):
@@ -130,13 +135,13 @@ def format_task_list(tasks, now=None):
             card_class = "overdue"
             background, border, accent = "#fefce8", "#eab308", "#854d0e"
 
-        safe_title = html.escape(str(task["description"]))
-        safe_id = html.escape(str(task["id"]))
+        safe_title = html.escape(str(task.get("description") or "Untitled task"))
+        safe_id = html.escape(str(task.get("id") or "TASK-UNKNOWN"))
         if days_overdue is not None:
             icon = "🔴" if days_overdue >= 14 else "🟠" if days_overdue >= 7 else "🟡"
         else:
             icon = "🟢"
-        safe_detail = html.escape(detail)
+        safe_detail = html.escape(str(detail))
         return (
             f'<div class="task-card {card_class}" style="margin:0 0 12px;padding:16px 18px;'
             f'background:{background};border-left:5px solid {border};border-radius:6px;">'
@@ -158,32 +163,22 @@ def format_task_list(tasks, now=None):
         )
 
     priorities = overdue[:3]
-    if priorities:
-        priority_cards = "".join(
-            task_card(
-                task,
-                f"{days := max(1, (now.date() - task['due_at'].date()).days)} "
-                f"{'day' if days == 1 else 'days'} overdue",
-                days,
-            )
-            for task in priorities
-        )
-    else:
-        priority_cards = '<p style="margin:0;color:#6b7280;">No overdue priorities</p>'
+    priority_cards = []
+    for task in priorities:
+        due_at = task.get("due_at")
+        days_overdue = max(1, (now.date() - due_at.date()).days) if isinstance(due_at, datetime) else 1
+        day_label = "day" if days_overdue == 1 else "days"
+        priority_cards.append(task_card(task, f"{days_overdue} {day_label} overdue", days_overdue))
+    priority_cards_html = "".join(priority_cards) if priority_cards else '<p style="margin:0;color:#6b7280;">No overdue priorities</p>'
 
     remaining_overdue = overdue[3:]
-    if remaining_overdue:
-        other_cards = "".join(
-            task_card(
-                task,
-                f"{days := max(1, (now.date() - task['due_at'].date()).days)} "
-                f"{'day' if days == 1 else 'days'} overdue",
-                days,
-            )
-            for task in remaining_overdue
-        )
-    else:
-        other_cards = '<p style="margin:0;color:#6b7280;">None</p>'
+    other_cards = []
+    for task in remaining_overdue:
+        due_at = task.get("due_at")
+        days_overdue = max(1, (now.date() - due_at.date()).days) if isinstance(due_at, datetime) else 1
+        day_label = "day" if days_overdue == 1 else "days"
+        other_cards.append(task_card(task, f"{days_overdue} {day_label} overdue", days_overdue))
+    other_cards_html = "".join(other_cards) if other_cards else '<p style="margin:0;color:#6b7280;">None</p>'
 
     if upcoming:
         upcoming_cards = ""
@@ -199,10 +194,7 @@ def format_task_list(tasks, now=None):
             time_label = due_at.strftime("%I:%M %p").lstrip("0")
             upcoming_cards += task_card(task, f"{relative_day} {time_label}")
     else:
-        upcoming_cards = (
-            '<p style="margin:0;padding:14px 16px;background:#f9fafb;'
-            'border-radius:6px;color:#6b7280;">Nothing due in the next 7 days</p>'
-        )
+        upcoming_cards = '<p style="margin:0;padding:14px 16px;background:#f9fafb;border-radius:6px;color:#6b7280;">Nothing due in the next 7 days</p>'
 
     return (
         '<!DOCTYPE html><html><body style="margin:0;padding:24px 12px;background:#f3f4f6;'
@@ -216,8 +208,8 @@ def format_task_list(tasks, now=None):
         f'<strong>Open Tasks:</strong> {len(open_tasks)} &nbsp;|&nbsp; '
         f'<strong>Overdue:</strong> {len(overdue)} &nbsp;|&nbsp; '
         f'<strong>Due This Week:</strong> {due_this_week}</div>'
-        f'{section("🔥 Top Priorities", priority_cards)}'
-        f'{section("⚠️ Other Overdue", other_cards)}'
+        f'{section("🔥 Top Priorities", priority_cards_html)}'
+        f'{section("⚠️ Other Overdue", other_cards_html)}'
         f'{section("📅 Upcoming", upcoming_cards)}'
         '<div style="margin-top:26px;padding:16px 18px;background:#f9fafb;'
         'border:1px solid #e5e7eb;border-radius:7px;">'
@@ -281,16 +273,12 @@ def _send_email(to_email: str, subject: str, body: str):
 def _reminder_due_at(task, task_state):
     due_at = task["due_at"]
     if due_at is None:
-        # Legacy tasks without a parsed due date are still included in summaries,
-        # but cannot be placed on a meaningful follow-up schedule.
         return None
-
     last_reminder = task_state.get("last_reminder_date")
     if last_reminder:
         next_day = _business_days_after(date.fromisoformat(last_reminder), 2)
     else:
         next_day = _business_days_after(due_at.date(), 2)
-
     return datetime.combine(next_day, time(9, 30), tzinfo=LOCAL_TZ)
 
 
@@ -309,7 +297,6 @@ def run_scheduled_jobs(now=None):
         outstanding = [task for task in tasks if not task["completed"]]
         active_ids = {task["id"] for task in outstanding}
 
-        # Drop persisted reminder state for completed or deleted tasks.
         state["tasks"] = {
             task_id: details
             for task_id, details in task_state.items()
@@ -359,5 +346,4 @@ def run_scheduled_jobs(now=None):
             _save_state(state)
 
     except Exception as err:
-        # Scheduler failures should not stop inbox processing.
         print(f"❌ Scheduled task check failed: {err}")
